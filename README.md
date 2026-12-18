@@ -1,10 +1,10 @@
 # dfdetect: forensische ensemble-deepfakedetector (beeld, video, audio)
 
-Versie 0.2.0, 18 december 2026. Gebouwd voor onderzoeksgebruik in het AI4forensics-lab.
+Versie 0.3.0, 18 december 2026. Gebouwd voor onderzoeksgebruik in het AI4forensics-lab.
 
 ## Wat het doet
 
-Eén commando analyseert een foto, video of audiobestand met zeven complementaire kanalen: vier recent gepubliceerde detectoren met open gewichten (B-Free, GenD, CaDet, DF Arena), trajectgeometrie (ReStraV) en twee fysische kanalen die onafhankelijk zijn van generatieve modellen: **hartslag (rPPG)** en **netfrequentie (ENF)**. Het resultaat is een reproduceerbaar JSON-rapport met:
+Eén commando analyseert een foto, video of audiobestand met acht complementaire kanalen: vijf recent gepubliceerde detectoren met open gewichten (B-Free, Community Forensics, GenD, CaDet, DF Arena), trajectgeometrie (ReStraV) en twee fysische kanalen die onafhankelijk zijn van generatieve modellen: **hartslag (rPPG)** en **netfrequentie (ENF)**. Het resultaat is een reproduceerbaar JSON-rapport met:
 
 - de SHA-256 van het bestand, de tijd van analyse en de software- en platformversies;
 - per model de naam, het artikel, de licentie en de SHA-256 of HF-revisie van de gewichten;
@@ -13,9 +13,9 @@ Eén commando analyseert een foto, video of audiobestand met zeven complementair
 - een **likelihood ratio** met verbaal equivalent, maar **alleen** als er een kalibratiebestand is dat op een casusrelevante referentieset is gefit. Zonder kalibratie geeft de tool bewust géén LR.
 
 ```
-afbeelding ─┬─ B-Free (hele beeld, volledige resolutie) ──────────────────────┐
+afbeelding ─┬─ B-Free (volle resolutie) + Community Forensics (384 px) ───────┐
             └─ RetinaFace → uitlijning → GenD (per gezicht) ──────────────────┤
-video ──────┬─ 32 frames → B-Free + GenD per frame ───────────────────────────┤
+video ──────┬─ 32 frames → B-Free + Community Forensics + GenD per frame ─────┤
             ├─ TEMPOREEL: CaDet (DINOv3, 8 frames) + ReStraV (DINOv2-traject) ─┤
             │             [+ VAE-Rhythm-fasescan, optioneel, GPU]              ├─→ aggregatie
             ├─ HARTSLAG: 20 s dichte frames → POS-rPPG per huidregio ──────────┤   → gestandaardiseerde
@@ -29,6 +29,7 @@ audio ─────── DF Arena (vensters 4 s) + ENF (50 Hz + harmonischen)
 | Kanaal | Model | Waarom | Licentie |
 |---|---|---|---|
 | AI-gegenereerde / ingepainte beelden | **B-Free** (Guillaro et al., CVPR 2025), DINOv2-reg4 ViT-B, 504 px crops zonder resize | Getraind op semantisch gelijke echt/nep-paren, waardoor het model minder content- en formaatbias leert. Robuust tegen social-media-hercompressie, en de score blijft stabiel als een beeld langer online circuleert. Werkt op het hele beeld, niet alleen op gezichten. | GRIP-UNINA, **alleen non-profit**. Controleer dit voor operationeel NFI-gebruik. |
+| AI-gegenereerde beelden, breed | **Community Forensics** (Park & Owens, CVPR 2025), ViT-S/16 384 px | Getraind op beelden van ~4.800 generatoren. In onze test (zie hieronder) veel robuuster dan B-Free op 2025-generatoren (FLUX, Imagen 4, Seedream 3, Nano Banana). | MIT |
 | Gezichtsmanipulatie (swap, reenactment, lipsync) | **GenD** CLIP ViT-L/14 (Yermakov et al., WACV 2026) | Alleen de LayerNorms worden getraind (0,03%), met features op een hypersfeer en metric learning. In het artikel de beste gemiddelde cross-dataset-AUROC over 14 video-benchmarks (2019–2025). De uitlijning volgt exact de pijplijn van de auteurs. | MIT |
 | **Temporeel**: volledig AI-gegenereerde video (Sora, Veo, Kling, Wan, …) | **CaDet** (Sun, Li, Mei, Shou, arXiv 2611.21114, nov 2026): bevroren DINOv3 ViT-L/16 met een artefactpad (getraind op echt vs. VAE-reconstructie) en een semantisch pad | Benut “VAE Rhythm”: de temporele VAE van een videogenerator decodeert frames in groepen, wat een periodiek spoor achterlaat. Beste AUROC van de 2026-vergelijkingen op AIGVDBench, DF26 en drie closed-source generatoren uit 2026. Score = z-som t.o.v. echte video (0 = typisch echt). Draait op CPU (~8 s per video). De zero-shot fasescan zelf (`--rhythm`) vraagt een GPU. | MIT (code); DINOv3-licentie (Meta) voor de backbone |
 | Temporeel, aanvullend | **ReStraV** (Internò et al., NeurIPS 2025) | Natuurlijke video volgt rechtere paden in DINOv2-ruimte. Er zijn geen getrainde gewichten vrijgegeven; de geometrie-features gaan de fusie in en krijgen hun gewicht bij jouw kalibratie. | methode; DINOv2 Apache-2.0 |
@@ -58,6 +59,31 @@ Testset: 40 echte clips (AIGVDBench-real, CC-BY-4.0) en 40 AI-video's van Sora, 
 - **ReStraV** voegt bij deze kleine set nog niets toe aan de fusie. Er zijn geen getrainde gewichten vrijgegeven; met een paar honderd eigen referentievideo's kan dat veranderen.
 - **VAE-Rhythm-fasescan** (`--rhythm`): getest op een echte clip tegenover dezelfde clip na één Wan2.1-VAE-round-trip (192 px). Het ritme verschijnt zoals verwacht (C4 0,38 → 0,74; Ppk 0,36 → 0,48). Op CPU kost één scan ~11 min, dus dit is alleen praktisch op een GPU (1–3 min per 720p-clip volgens de auteurs).
 - **Voorbehoud**: CaDet is getraind met echte clips uit AIGVDBench, dus de echte testclips kunnen in de trainingsdata gezeten hebben. Dat zou de cijfers flatteren. Een onafhankelijke test op eigen NFI-materiaal is nodig.
+
+### Onbekende generatoren (video, leave-one-generator-out)
+Fusie B-Free + CaDet gekalibreerd zonder de geteste generator, en met 20% van de echte clips buiten de kalibratie: **AUC 0,905, Cllr 0,56**, net zo goed als bij gewone kruisvalidatie. De kalibratie generaliseert dus naar nieuwe generatoren. Sora, Veo 3 en Wan krijgen bij ongeveer de helft van de clips een LR > 1; 18% van de echte clips krijgt ook een LR > 1.
+
+### Beelden: 2024–2025-generatoren, origineel en na social-media-verwerking
+175 beelden: 35 echte (RAISE-camerafoto's en LAION) en 140 AI-beelden (DALL·E 3, Midjourney 6.1, FLUX-dev, Imagen 3 uit Community Forensics-Eval; Imagen 4, Seedream 3 en Nano Banana uit Rapidata/bitmind). Variant "social" = langste zijde ≤1280 px + JPEG q75.
+
+| AUC per generator | B-Free | Community Forensics | Fusie (kruisval.) | B-Free social | CommFor social |
+|---|---|---|---|---|---|
+| DALL·E 3 | 1,00 | 1,00 | 1,00 | 1,00 | 1,00 |
+| Imagen 3 | 0,92 | 0,99 | 1,00 | 0,78 | 0,96 |
+| Midjourney 6.1 | 0,82 | 0,90 | 0,93 | 0,81 | 0,88 |
+| FLUX-dev | 0,51 | 0,98 | 0,97 | 0,56 | 0,96 |
+| **Imagen 4** (2025) | 0,43 | **0,98** | 0,96 | 0,61 | 1,00 |
+| **Seedream 3** (2025) | 0,34 | **0,97** | 0,97 | 0,46 | 0,89 |
+| **Nano Banana** (2025) | 0,74 | **0,94** | 0,95 | 0,73 | 0,93 |
+| **Totaal** | 0,68 | **0,97** | 0,97 (Cllr 0,36) | 0,71 | 0,94 |
+
+**B-Free alleen is op de nieuwste generatoren onvoldoende** (op toevalsniveau voor FLUX, Imagen 4 en Seedream 3). Daarom is Community Forensics vanaf versie 0.3.0 een vast kanaal. Voorbehoud: de echte beelden en vier generatoren komen uit de evaluatieset van Community Forensics zelf (niet uit de training); Imagen 4, Seedream 3 en Nano Banana zijn onafhankelijk.
+
+### Spraak: MLAAD-tiny, Engels en Duits, met telefoon- en Opus-kanaal
+211 clips: 69 TTS-systemen (Engels en Duits, waaronder TTS van dezelfde spreker als de echte Duitse opnames) tegenover 90 echte M-AILABS-opnames. Kanalen: origineel, GSM-telefonie (300–3400 Hz, 8 kHz) en Opus 16 kbit/s (spraakbericht).
+- AUC 0,998 (origineel), 0,991 (GSM), 0,997 (Opus); geen enkel TTS-systeem volledig gemist.
+- **Maar: MLAAD zit in de trainingsdata van DF Arena** (modelkaart). Deze cijfers zijn dus te optimistisch en gelden niet als onafhankelijke validatie.
+- Wel bruikbaar: GSM en Opus verschuiven echte spraak richting "nep" (mediaan van −9 naar −4 à −6). Met de ruwe nulgrens stijgt het aandeel valse alarmen van 2% naar 9–11%. **Kalibreer per kanaal** (bijv. aparte referentieset met telefoonopnames).
 
 ### Hartslag (rPPG)
 - Algoritmetest met een **geïnjecteerde pols** van bekende frequentie in echte gezichtsvideo (gezicht ≥150 px): bij 2 grijswaarden amplitude **5/5 binnen 1,5 bpm**, bij 1 grijswaarde maar 1/10. Een echte pols is ongeveer 0,5–1 grijswaarde. **Op sterk gecomprimeerd YouTube-materiaal is rPPG dus niet bruikbaar**; wel op redelijke kwaliteit (eigen camera, lage compressie, gezicht ≥100 px, ≥10 s).

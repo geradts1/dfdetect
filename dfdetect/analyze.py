@@ -45,7 +45,7 @@ def _sig(x):
 
 
 # features that are detector logits (higher = more fake); only these get an indicative sigmoid
-LOGIT_FAMILIES = ("bfree", "gend", "dfarena", "cadet")
+LOGIT_FAMILIES = ("bfree", "commfor", "gend", "dfarena", "cadet")
 
 ENF_KEYS = ("snr_db", "harmonic_corr", "std_mHz", "phase_jump_z")
 RPPG_KEYS = ("snr_db", "roi_coherence", "roi_hr_spread_bpm", "hr_stability_bpm", "face_minus_bg_snr_db")
@@ -86,6 +86,9 @@ class Analyzer:
             if key == "bfree":
                 from .backends.image_bfree import BFreeDetector
                 self._d[key] = BFreeDetector(self.device)
+            elif key == "commfor":
+                from .backends.image_commfor import CommForDetector
+                self._d[key] = CommForDetector(self.device)
             elif key == "gend":
                 from .backends.face_gend import GenDDetector
                 self._d[key] = GenDDetector(self.device, self.face_model)
@@ -117,10 +120,11 @@ class Analyzer:
         rgb = load_image(path)
         rep["media"] = image_metadata(path)
         b = self._get("bfree").score_image(rgb)
+        cf = self._get("commfor").score_image(rgb)
         faces = self._get("faces").faces(rgb)
         g = self._get("gend").score_faces([f[2] for f in faces])
-        rep["detail"] = {"bfree_logit": b, "faces": [{"bbox": f[0], "det_score": f[1], "gend_logit": s} for f, s in zip(faces, g)]}
-        feats = {"image.bfree": b}
+        rep["detail"] = {"bfree_logit": b, "commfor_logit": cf, "faces": [{"bbox": f[0], "det_score": f[1], "gend_logit": s} for f, s in zip(faces, g)]}
+        feats = {"image.bfree": b, "image.commfor": cf}
         if g:
             feats["image.gend.max"] = float(max(g))
         else:
@@ -168,19 +172,21 @@ class Analyzer:
         rep["media"] = info
         rep["detail"] = {"frames": []}
         ff = self._get("faces")
-        b_all, g_all = [], []
+        b_all, g_all, c_all = [], [], []
         for fr, t in zip(frames, ts):
             row = {"t_s": t}
             if self.use_bfree_on_video:
                 row["bfree_logit"] = self._get("bfree").score_image(fr)
                 b_all.append(row["bfree_logit"])
+            row["commfor_logit"] = self._get("commfor").score_image(fr)
+            c_all.append(row["commfor_logit"])
             faces = ff.faces(fr, max_faces=1)
             if faces:
                 row["gend_logit"] = self._get("gend").score_faces([faces[0][2]])[0]
                 row["face_bbox"] = faces[0][0]
                 g_all.append(row["gend_logit"])
             rep["detail"]["frames"].append(row)
-        feats = {**_agg(b_all, "video.bfree"), **_agg(g_all, "video.gend")}
+        feats = {**_agg(b_all, "video.bfree"), **_agg(c_all, "video.commfor"), **_agg(g_all, "video.gend")}
         if len(g_all) < max(3, len(frames) // 4):
             rep["warnings"].append(f"Gezicht slechts in {len(g_all)}/{len(frames)} frames gevonden.")
         if self.do_temporal:

@@ -14,7 +14,8 @@ from huggingface_hub import snapshot_download
 for r in ["yermandy/GenD_CLIP_L_14", "openai/clip-vit-large-patch14",
           "SpeechAntiSpoofingBenchmarks/DF_Arena_500M_V_1", "facebook/wav2vec2-xls-r-300m",
           "Jack97/CaDet", "timm/vit_large_patch16_dinov3.lvd1689m",   # temporal (CaDet); DINOv3 licence applies
-          "facebook/dinov2-small"]:                                    # ReStraV
+          "facebook/dinov2-small",                                     # ReStraV
+          "OwensLab/commfor-model-384"]:                               # Community Forensics
     print(r, snapshot_download(r, allow_patterns=["*.json", "*.txt", "*.safetensors", "*.bin", "*.py", "*.yaml", "*.md"]))
 PY
 # optional: Wan2.1 VAE for the zero-shot VAE Rhythm phase scan (--rhythm), ~0.5 GB

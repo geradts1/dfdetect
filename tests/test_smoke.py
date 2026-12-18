@@ -48,3 +48,17 @@ def test_gend_direction():
     real = g.score_faces([load_image(f) for f in sorted(glob.glob(f"{EXT}/GenD/datasets/FF/real/*/*.png"))])
     fake = g.score_faces([load_image(f) for f in sorted(glob.glob(f"{EXT}/GenD/datasets/FF/[DFN]*/*/*.png"))])
     assert np.mean(fake) > np.mean(real) + 2
+
+
+@pytest.mark.skipif(not os.path.isdir(os.path.join(EXT, "Community-Forensics")), reason="Community Forensics test images not present")
+def test_commfor_reference():
+    """Parity with the official ViTClassifier + test transform (logits verified 2026-12-18)."""
+    from PIL import Image
+
+    from dfdetect.backends.image_commfor import CommForDetector
+
+    d = CommForDetector("cpu")
+    imgs = sorted(glob.glob(f"{EXT}/Community-Forensics/test_images/*.png"))
+    ref = [6.753, 4.397, 3.099, 2.979, 1.301]  # DALL-E 2 test images of the authors
+    got = [d.score_image(Image.open(f)) for f in imgs]
+    assert np.allclose(got, ref, atol=2e-3)
