@@ -1,0 +1,179 @@
+"""Parameter-efficient adaptation to NEW data (newest generators / casework-like material).
+
+Strategy (GenD, WACV 2026): freeze the foundation encoder, train only the
+LayerNorm affine parameters + the classification head (~0.03% of weights).
+This is cheap enough to re-run every time a new generator appears, and the
+low capacity limits overfitting to the new set.
+
+  python -m dfdetect.finetune face  train.csv --val val.csv --out runs/gend_2026q4
+  python -m dfdetect.finetune audio train.csv --val val.csv --out runs/dfarena_2026q4
+
+CSV columns: path,label  (label 0/real/bonafide or 1/fake/spoof). For "face",
+paths may be full images/frames; faces are detected+aligned once and cached.
+
+Afterwards ALWAYS: re-score a held-out set with `dfdetect score`, re-fit the
+calibration (`dfdetect calibrate`) and report Cllr/minCllr per generator.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+
+from .cli import _label
+
+
+def _trainable(model: nn.Module, head_keywords=("head", "linear", "classifier", "fc_out", "out_layer")):
+    n_train = 0
+    for n, p in model.named_parameters():
+        is_norm = any(k in n.lower() for k in ("layernorm", "layer_norm", "ln_", ".ln", "norm1", "norm2", "norm.", "pre_layrnorm", "post_layernorm"))
+        is_head = any(k in n.lower() for k in head_keywords)
+        p.requires_grad = bool(is_norm or is_head)
+        n_train += p.numel() if p.requires_grad else 0
+    n_all = sum(p.numel() for p in model.parameters())
+    return n_train, n_all
+
+
+def _face_items(csv, cache_dir):
+    from PIL import Image
+
+    from .backends.face_gend import FaceFinder
+    from .media import load_image, media_type, video_frames
+
+    os.makedirs(cache_dir, exist_ok=True)
+    ff, items = None, []
+    for path, lab in pd.read_csv(csv)[["path", "label"]].values:
+        key = os.path.join(cache_dir, f"{abs(hash(path))}.png")
+        if not os.path.exists(key):
+            ff = ff or FaceFinder()
+            frames = video_frames(path, 8)[0] if media_type(path) == "video" else [load_image(path)]
+            crops = [f[0][2] for f in (ff.faces(fr, max_faces=1) for fr in frames) if f]
+            for j, c in enumerate(crops):
+                Image.fromarray(c).save(key.replace(".png", f"_{j}.png"))
+            open(key, "wb").close()
+        base = key[:-4]
+        j = 0
+        while os.path.exists(f"{base}_{j}.png"):
+            items.append((f"{base}_{j}.png", _label(lab)))
+            j += 1
+    return items
+
+
+def finetune_face(a):
+    from PIL import Image
+
+    from .backends.face_gend import GenDDetector
+
+    det = GenDDetector(a.device or "cpu", a.base or "yermandy/GenD_CLIP_L_14")
+    det.ensure_loaded()
+    model = det.model
+    model.train()
+    n_tr, n_all = _trainable(model)
+    print(f"trainable {n_tr:,} / {n_all:,} ({100 * n_tr / n_all:.3f}%)")
+    tr = _face_items(a.train, os.path.join(a.out, "cache"))
+    va = _face_items(a.val, os.path.join(a.out, "cache")) if a.val else []
+    pre = model.feature_extractor.preprocess
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0)
+    ce = nn.CrossEntropyLoss()
+
+    def batches(items, shuffle):
+        items = items[:]
+        if shuffle:
+            random.shuffle(items)
+        for i in range(0, len(items), a.bs):
+            b = items[i:i + a.bs]
+            yield torch.stack([pre(Image.open(p).convert("RGB")) for p, _ in b]), torch.tensor([y for _, y in b])
+
+    hist = []
+    for ep in range(a.epochs):
+        model.train()
+        tot = 0.0
+        for x, y in batches(tr, True):
+            loss = ce(model(x.to(det.device)), y.to(det.device))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            tot += loss.item() * len(y)
+        rec = {"epoch": ep, "train_loss": tot / max(len(tr), 1)}
+        if va:
+            model.eval()
+            with torch.no_grad():
+                s, ys = [], []
+                for x, y in batches(va, False):
+                    lo = model(x.to(det.device)).float().cpu()
+                    s += (lo[:, 1] - lo[:, 0]).tolist()
+                    ys += y.tolist()
+            from .metrics import report
+            if len(set(ys)) == 2:
+                rec.update({k: report(ys, s)[k] for k in ("AUC", "EER", "minCllr")})
+        hist.append(rec)
+        print(rec)
+    model.save_pretrained(a.out)
+    json.dump({"base": det.repo_id, "train": a.train, "history": hist}, open(os.path.join(a.out, "finetune_log.json"), "w"), indent=2)
+    print("saved", a.out, "-> use with Analyzer(face_model=<that folder>)")
+
+
+def finetune_audio(a):
+    from .backends.audio_dfarena import SR, WIN, DFArenaDetector
+    from .media import load_audio
+
+    det = DFArenaDetector(a.device or "cpu")
+    det.ensure_loaded()
+    net = det.net
+    n_tr, n_all = _trainable(net, head_keywords=("conformer", "fc", "classifier", "attn_pool", "gate"))
+    print(f"trainable {n_tr:,} / {n_all:,} ({100 * n_tr / n_all:.3f}%)")
+    df = pd.read_csv(a.train)
+    data = [(load_audio(p), _label(l)) for p, l in df[["path", "label"]].values]
+    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=a.lr)
+    # model outputs [spoof, bonafide]; our label 1 = fake -> class 0
+    ce = nn.CrossEntropyLoss()
+    for ep in range(a.epochs):
+        net.train()
+        random.shuffle(data)
+        tot = 0.0
+        for i in range(0, len(data), a.bs):
+            xs, ys = [], []
+            for w, y in data[i:i + a.bs]:
+                if len(w) > WIN:  # random crop + light gain augmentation
+                    s = random.randint(0, len(w) - WIN)
+                    w = w[s:s + WIN]
+                w = np.tile(w, WIN // max(len(w), 1) + 1)[:WIN] * random.uniform(0.5, 1.5)
+                xs.append(w.astype(np.float32))
+                ys.append(0 if y == 1 else 1)
+            out = net(torch.from_numpy(np.stack(xs)).to(det.device)).reshape(-1, 2)
+            loss = ce(out, torch.tensor(ys, device=det.device))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            tot += loss.item() * len(ys)
+        print({"epoch": ep, "train_loss": tot / len(data)})
+    os.makedirs(a.out, exist_ok=True)
+    torch.save(net.state_dict(), os.path.join(a.out, "pytorch_model.bin"))
+    print("saved", a.out, f"(sample rate {SR})")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser("dfdetect.finetune")
+    p.add_argument("modality", choices=["face", "audio"])
+    p.add_argument("train")
+    p.add_argument("--val")
+    p.add_argument("--out", required=True)
+    p.add_argument("--base")
+    p.add_argument("--device")
+    p.add_argument("--epochs", type=int, default=5)
+    p.add_argument("--bs", type=int, default=32)
+    p.add_argument("--lr", type=float, default=None, help="default 1e-4 face, 1e-5 audio")
+    a = p.parse_args(argv)
+    a.lr = a.lr or (1e-4 if a.modality == "face" else 1e-5)
+    os.makedirs(a.out, exist_ok=True)
+    (finetune_face if a.modality == "face" else finetune_audio)(a)
+
+
+if __name__ == "__main__":
+    main()

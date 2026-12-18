@@ -1,0 +1,7 @@
+weights/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+runs/
+*.pyc
+weights
