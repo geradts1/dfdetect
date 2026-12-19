@@ -120,30 +120,60 @@ def finetune_face(a):
 
 
 def finetune_audio(a):
-    from .backends.audio_dfarena import SR, WIN, DFArenaDetector
+    """DF Arena: train conformer back-end + all LayerNorms, with label-independent acoustic
+    augmentation (noise, reverb, GSM/AMR/Opus/MP3/AAC/mu-law, gain) on BOTH classes.
+    Validates every epoch on --val (also under a fixed 'noise+reverb+GSM' condition) and keeps
+    the checkpoint with the lowest mean EER over clean and degraded validation."""
+    from .augment import add_noise, add_reverb, codec, random_chain
+    from .backends.audio_dfarena import WIN, DFArenaDetector
     from .media import load_audio
+    from .metrics import report
 
     det = DFArenaDetector(a.device or "cpu")
     det.ensure_loaded()
     net = det.net
     n_tr, n_all = _trainable(net, head_keywords=("conformer", "fc", "classifier", "attn_pool", "gate"))
-    print(f"trainable {n_tr:,} / {n_all:,} ({100 * n_tr / n_all:.3f}%)")
-    df = pd.read_csv(a.train)
-    data = [(load_audio(p), _label(l)) for p, l in df[["path", "label"]].values]
-    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=a.lr)
-    # model outputs [spoof, bonafide]; our label 1 = fake -> class 0
-    ce = nn.CrossEntropyLoss()
+    print(f"trainable {n_tr:,} / {n_all:,} ({100 * n_tr / n_all:.3f}%)", flush=True)
+    rng = np.random.default_rng(a.seed)
+    random.seed(a.seed)
+    train = [(load_audio(p), _label(l)) for p, l in pd.read_csv(a.train)[["path", "label"]].values]
+    print(f"train: {len(train)} clips ({sum(y for _, y in train)} fake)", flush=True)
+    val = [(load_audio(p), _label(l)) for p, l in pd.read_csv(a.val)[["path", "label"]].values] if a.val else []
+    vrng = np.random.default_rng(1234)
+    val_deg = [(codec(add_noise(add_reverb(w, vrng, rt60=0.3), vrng, snr_db=15), "gsm"), y) for w, y in val]
+    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=a.lr, weight_decay=1e-4)
+    ce = nn.CrossEntropyLoss()  # model outputs [spoof, bonafide]; our label 1 = fake -> class 0
+
+    def crop(w):
+        if len(w) > WIN:
+            s = random.randint(0, len(w) - WIN)
+            return w[s:s + WIN]
+        return np.tile(w, WIN // max(len(w), 1) + 1)[:WIN]
+
+    def evaluate(data):
+        net.eval()
+        ys, ss = [], []
+        with torch.no_grad():
+            for w, y in data:
+                ss.append(float(np.mean(det.score_audio(w)["logit"])))
+                ys.append(y)
+        net.train()
+        return report(ys, ss) if len(set(ys)) == 2 else {}
+
+    best, hist = 9.0, []
+    if val:
+        r0, r1 = evaluate(val), evaluate(val_deg)
+        print({"epoch": "before", "EER_clean": r0["EER"], "EER_degraded": r1["EER"], "AUC_degraded": r1["AUC"]}, flush=True)
     for ep in range(a.epochs):
         net.train()
-        random.shuffle(data)
+        random.shuffle(train)
         tot = 0.0
-        for i in range(0, len(data), a.bs):
+        for i in range(0, len(train), a.bs):
             xs, ys = [], []
-            for w, y in data[i:i + a.bs]:
-                if len(w) > WIN:  # random crop + light gain augmentation
-                    s = random.randint(0, len(w) - WIN)
-                    w = w[s:s + WIN]
-                w = np.tile(w, WIN // max(len(w), 1) + 1)[:WIN] * random.uniform(0.5, 1.5)
+            for w, y in train[i:i + a.bs]:
+                w = crop(w)
+                if rng.random() < a.p_aug:
+                    w = crop(random_chain(w, rng)[0])
                 xs.append(w.astype(np.float32))
                 ys.append(0 if y == 1 else 1)
             out = net(torch.from_numpy(np.stack(xs)).to(det.device)).reshape(-1, 2)
@@ -152,10 +182,22 @@ def finetune_audio(a):
             loss.backward()
             opt.step()
             tot += loss.item() * len(ys)
-        print({"epoch": ep, "train_loss": tot / len(data)})
-    os.makedirs(a.out, exist_ok=True)
-    torch.save(net.state_dict(), os.path.join(a.out, "pytorch_model.bin"))
-    print("saved", a.out, f"(sample rate {SR})")
+        rec = {"epoch": ep, "train_loss": tot / len(train)}
+        if val:
+            r0, r1 = evaluate(val), evaluate(val_deg)
+            rec.update({"EER_clean": r0["EER"], "EER_degraded": r1["EER"], "AUC_degraded": r1["AUC"]})
+            score = (r0["EER"] + r1["EER"]) / 2
+            if score < best:
+                best = score
+                torch.save(net.state_dict(), os.path.join(a.out, "pytorch_model.bin"))
+                rec["saved"] = True
+        else:
+            torch.save(net.state_dict(), os.path.join(a.out, "pytorch_model.bin"))
+        hist.append(rec)
+        print(rec, flush=True)
+    json.dump({"base": det.repo_id, "train": a.train, "val": a.val, "p_aug": a.p_aug, "history": hist},
+              open(os.path.join(a.out, "finetune_log.json"), "w"), indent=2, default=float)
+    print("saved", a.out, flush=True)
 
 
 def main(argv=None):
@@ -169,6 +211,8 @@ def main(argv=None):
     p.add_argument("--epochs", type=int, default=5)
     p.add_argument("--bs", type=int, default=32)
     p.add_argument("--lr", type=float, default=None, help="default 1e-4 face, 1e-5 audio")
+    p.add_argument("--p-aug", type=float, default=0.8, help="audio: probability of a random degradation chain")
+    p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
     a.lr = a.lr or (1e-4 if a.modality == "face" else 1e-5)
     os.makedirs(a.out, exist_ok=True)
