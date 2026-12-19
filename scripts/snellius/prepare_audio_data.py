@@ -38,12 +38,33 @@ for sp in (["dev"] if a.small else ["train", "dev"]):
             add(p, 0, "fleurs_nl", "val" if random.random() < 0.1 else "train"); refs.append(p)
             if r[2] not in TEST_TEXTS: texts.append(r[2])
     if a.small: refs = refs[:20]
-# --- real + fake: MLAAD-tiny (en/de) ---
-mfiles = [f for f in list_repo_files("mueller91/MLAAD-tiny", repo_type="dataset") if f.endswith(".wav")]
-for f in (random.sample(mfiles, 12) if a.small else mfiles):
-    if True:
-        p = hf_hub_download("mueller91/MLAAD-tiny", f, repo_type="dataset")
-        add(p, 0 if f.startswith("original") else 1, "mlaad_" + f.split("/")[2] if f.startswith("fake") else "mailabs", "train")
+# --- real + fake: MLAAD-tiny (en/de), optional breadth ---
+# one snapshot download (few API calls) with retries; anonymous per-file downloads hit HF rate limits
+import time
+from huggingface_hub import snapshot_download
+mroot = None
+mall = [f for f in list_repo_files("mueller91/MLAAD-tiny", repo_type="dataset") if f.endswith(".wav")]  # 1 API call
+by_sys = {}
+for f in mall:
+    by_sys.setdefault("/".join(f.split("/")[:3]) if f.startswith("fake") else "original", []).append(f)
+rs = random.Random(3)
+msel = [g for k, v in sorted(by_sys.items()) for g in rs.sample(v, min(len(v), 600 if k == "original" else 20))]
+if a.small:
+    msel = msel[:12]
+print(f"MLAAD-tiny: {len(msel)} of {len(mall)} files sampled ({len(by_sys) - 1} systems)", flush=True)
+for attempt in range(4):
+    try:
+        mroot = snapshot_download("mueller91/MLAAD-tiny", repo_type="dataset", allow_patterns=msel, max_workers=4)
+        break
+    except Exception as e:  # 429 rate limit or network: back off, then continue without MLAAD
+        print(f"MLAAD-tiny download attempt {attempt + 1} failed: {type(e).__name__}: {str(e)[:120]}", flush=True)
+        time.sleep(60 * (attempt + 1))
+if mroot:
+    for f in msel:
+        add(os.path.join(mroot, f), 0 if f.startswith("original") else 1,
+            "mlaad_" + f.split("/")[2] if f.startswith("fake") else "mailabs", "train")
+else:
+    print("WARNING: MLAAD-tiny skipped (download failed); training continues with Dutch data only", flush=True)
 # --- fake: Piper (2 voices held out for validation) ---
 from piper import PiperVoice
 voices = [f[:-5] for f in list_repo_files("rhasspy/piper-voices") if f.startswith("nl/") and f.endswith(".onnx")
