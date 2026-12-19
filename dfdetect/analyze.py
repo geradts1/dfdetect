@@ -40,6 +40,28 @@ def _agg(v, prefix):
     return {f"{prefix}.mean": float(v.mean()), f"{prefix}.top25": float(np.sort(v)[-k:].mean()), f"{prefix}.max": float(v.max())}
 
 
+def audio_conditions(wav, sr=16000) -> dict:
+    """Cheap acoustic condition check. Validation (18-12-2026, Dutch FLEURS vs TTS) showed that
+    noise + reverberation + GSM make DF Arena unreliable (AUC 0.60, real speech scored as 'fake').
+    Flags: telephone bandwidth (energy in 4.2-7.5 kHz < 10^-4.5) and low estimated SNR (< 28 dB)."""
+    x = np.asarray(wav, dtype=np.float64)
+    if len(x) < sr:
+        return {}
+    n = 512
+    frames = x[: len(x) // n * n].reshape(-1, n)
+    spec = (np.abs(np.fft.rfft(frames * np.hanning(n), axis=1)) ** 2).sum(0)
+    f = np.fft.rfftfreq(n, 1 / sr)
+    c = np.cumsum(spec) / (spec.sum() + 1e-20)
+    rolloff = float(f[np.searchsorted(c, 0.99)])
+    hf = float(spec[(f >= 4200) & (f <= 7500)].sum() / (spec.sum() + 1e-20))
+    e = (frames ** 2).mean(1) + 1e-12
+    snr = float(10 * np.log10(np.percentile(e, 95) / np.percentile(e, 10)))
+    # thresholds chosen on the 18-12-2026 Dutch validation: clean originals SNR >= 31 dB,
+    # noise+reverb <= 23 dB; GSM leaves < 10^-4.9 of the energy in 4.2-7.5 kHz (originals > 10^-3.8)
+    return {"rolloff99_hz": rolloff, "hf_energy_ratio": hf, "snr_est_db": snr,
+            "telephone_band": hf < 10 ** -4.5, "noisy": snr < 28}
+
+
 def _sig(x):
     return float(1 / (1 + np.exp(-x)))
 
@@ -139,6 +161,16 @@ class Analyzer:
             return {}
         if len(wav) < 3 * 16000:
             rep["warnings"].append(f"{prefix}: korte opname (<3 s); score is onzeker.")
+        cond = audio_conditions(wav)
+        rep["detail"][f"{prefix}_conditions"] = cond
+        if cond.get("telephone_band") or cond.get("noisy"):
+            rep["warnings"].append(
+                f"{prefix}: opnamecondities buiten het gevalideerde domein "
+                f"({'telefoonbandbreedte' if cond.get('telephone_band') else ''}"
+                f"{', ' if cond.get('telephone_band') and cond.get('noisy') else ''}"
+                f"{'veel ruis/galm (SNR ~%.0f dB)' % cond['snr_est_db'] if cond.get('noisy') else ''}). "
+                "Bij ruis+galm+GSM scoorden ook echte opnames 'nep' (validatie: AUC 0,60). "
+                "Alleen rapporteren met een kalibratie op opnames onder dezelfde condities.")
         res = self._get("audio").score_audio(wav)
         rep["detail"][f"{prefix}_timeline"] = res
         feats = _agg(res["logit"], f"{prefix}.dfarena")

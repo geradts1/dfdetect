@@ -66,3 +66,21 @@ def test_pos_recovers_hr():
     rgb = light + pulse + rng.normal(0, 0.3, (len(t), 3))
     s, est = snr_db(bandpass(pos(rgb, fs), fs), fs)
     assert abs(est - hr) < 3 and s > 3
+
+
+def test_audio_conditions_flags_phone_and_noise():
+    from dfdetect.analyze import audio_conditions
+
+    rng = np.random.default_rng(0)
+    sr = 16000
+    t = np.arange(5 * sr) / sr
+    # speech-like: bursts of broadband harmonic signal separated by near-silence
+    env = (np.sin(2 * np.pi * 2 * t) > 0).astype(float)
+    clean = env * sum(np.sin(2 * np.pi * f * t) / k for k, f in enumerate([150, 600, 1500, 3000, 5000, 6500], 1)) + 1e-4 * rng.normal(size=len(t))
+    c = audio_conditions(clean)
+    assert not c["telephone_band"] and not c["noisy"]
+    noisy = clean + 0.2 * rng.normal(size=len(t))
+    assert audio_conditions(noisy)["noisy"]
+    from scipy.signal import butter, sosfiltfilt
+    phone = sosfiltfilt(butter(10, 3400 / (sr / 2), output="sos"), clean)
+    assert audio_conditions(phone)["telephone_band"]

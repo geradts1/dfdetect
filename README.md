@@ -1,6 +1,6 @@
 # dfdetect: forensische ensemble-deepfakedetector (beeld, video, audio)
 
-Versie 0.3.0, 18 december 2026. Gebouwd voor onderzoeksgebruik in het AI4forensics-lab.
+Versie 0.3.1, 19 december 2026. Gebouwd voor onderzoeksgebruik in het AI4forensics-lab.
 
 ## Wat het doet
 
@@ -84,6 +84,22 @@ Fusie B-Free + CaDet gekalibreerd zonder de geteste generator, en met 20% van de
 - AUC 0,998 (origineel), 0,991 (GSM), 0,997 (Opus); geen enkel TTS-systeem volledig gemist.
 - **Maar: MLAAD zit in de trainingsdata van DF Arena** (modelkaart). Deze cijfers zijn dus te optimistisch en gelden niet als onafhankelijke validatie.
 - Wel bruikbaar: GSM en Opus verschuiven echte spraak richting "nep" (mediaan van −9 naar −4 à −6). Met de ruwe nulgrens stijgt het aandeel valse alarmen van 2% naar 9–11%. **Kalibreer per kanaal** (bijv. aparte referentieset met telefoonopnames).
+
+### Spraak: onafhankelijke Nederlandse test, met "wasstraat"
+40 echte Nederlandse opnames (Google FLEURS, CC-BY-4.0) tegenover 50 zelf gegenereerde: **Piper** (vier Nederlandse/Vlaamse stemmen, *niet* in MLAAD), **MMS-TTS Nederlands** (wel in MLAAD, als controle) en **Chatterbox Multilingual stemklonen** van FLEURS-sprekers. Whisper bevestigde dat de klonen verstaanbaar Nederlands zijn. XTTS v2 is overgeslagen: die vraagt akkoord met de CPML-licentie.
+
+| Conditie (op echt én nep) | AUC alle | Piper | MMS | Chatterbox-klonen | Echte opnames met ruwe score > 0 |
+|---|---|---|---|---|---|
+| Origineel | **1,00** | 1,00 | 1,00 | 1,00 | 0% |
+| GSM-telefonie | 0,99 | 1,00 | 1,00 | 0,97 | 0% |
+| Opus 16 kbit/s | 1,00 | 1,00 | 1,00 | 1,00 | 0% |
+| Ruis (SNR 15 dB) + galm (RT60 0,3 s) | **0,80** | 0,88 | 0,96 | **0,52** | 30% |
+| Ruis + galm + GSM | **0,60** | 0,71 | 0,70 | **0,34** | **100%** |
+
+**Belangrijkste waarschuwing van de hele validatie:** op schone opnames is de audiodetector uitstekend, maar met een eenvoudige "wasstraat" (ruis, galm, telefoon) is hij te misleiden. Bovendien krijgen *echte* opnames onder die condities een "nep"-score. Daarom (vanaf 0.3.1):
+- meet de tool per opname de **bandbreedte** (energie 4,2–7,5 kHz) en een **SNR-schatting**, en zet bij telefoonband of SNR < 28 dB een expliciete waarschuwing in het rapport. Getest op een niet voor de drempels gebruikte helft: 100% van de gedegradeerde opnames gemarkeerd, 9% van de originele (de ruizige);
+- moet een LR onder zulke condities uit een kalibratie komen met opnames onder **dezelfde** condities;
+- staat op de roadmap: DF Arena bijtrainen met ruis-, galm- en codec-augmentatie (RawBoost/codec-simulatie) op een GPU, en een tweede, robuuster audiomodel.
 
 ### Hartslag (rPPG)
 - Algoritmetest met een **geïnjecteerde pols** van bekende frequentie in echte gezichtsvideo (gezicht ≥150 px): bij 2 grijswaarden amplitude **5/5 binnen 1,5 bpm**, bij 1 grijswaarde maar 1/10. Een echte pols is ongeveer 0,5–1 grijswaarde. **Op sterk gecomprimeerd YouTube-materiaal is rPPG dus niet bruikbaar**; wel op redelijke kwaliteit (eigen camera, lage compressie, gezicht ≥100 px, ≥10 s).

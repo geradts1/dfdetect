@@ -14,3 +14,7 @@ Scripts en resultaten achter de cijfers in de hoofd-README. De mediabestanden ze
 
 Verwachte mappenstructuur naast de repo: `../ext/ENF-WHU-Dataset` (git clone van ghua-ac/ENF-WHU-Dataset),
 `../vidtest/matched/` (gehercodeerde video's uit AIGVDBench en Rapidata).
+| `gen_piper_mms.py`, `gen_cb.py` | Nederlandse TTS (Piper, MMS) en stemklonen (Chatterbox Multilingual) maken; `plan.json` = gebruikte FLEURS-bestanden en zinnen | — |
+| `nl_test.py`, `nl_launder.py` | DF Arena op Nederlands: origineel, GSM, Opus, ruis+galm, ruis+galm+GSM | `nl_scores.csv` |
+| `img_test.py` | B-Free en Community Forensics op 2024–2025-generatoren, origineel en social-media-verwerkt | `img_scores.csv` |
+| `aud_test.py` | DF Arena op MLAAD-tiny (EN/DE), origineel, GSM en Opus | `aud_scores.csv` |
