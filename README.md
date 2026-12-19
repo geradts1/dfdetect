@@ -210,3 +210,7 @@ De eigen code staat onder de MIT-licentie (zie `LICENSE`). Meegeleverde code van
 Gebruik je resultaten van deze tool in een publicatie, vermeld dan ook de oorspronkelijke artikelen: Guillaro et al. (CVPR 2025, B-Free), Yermakov et al. (WACV 2026, GenD), Sun et al. (arXiv 2611.21114, VAE Rhythm/CaDet), Internò et al. (NeurIPS 2025, ReStraV), Kulkarni et al. (arXiv 2603.06164, DF Arena), Wang et al. (IEEE TBME 2017, POS) en Hua et al. (IEEE TIFS 2021, ENF-WHU).
 
 Validatiedata: AIGVDBench (CC-BY-4.0), Rapidata text-2-video (Apache-2.0) en ENF-WHU (Hua et al.). De video's en opnames zelf zitten niet in deze repository; `validation/` bevat alleen scripts, bestandsnamen en scores.
+
+## Robuuste audio-fine-tune op Colab of Snellius
+
+`notebooks/dfdetect_robust_audio_colab.ipynb` (Colab, A100/L4) en `scripts/snellius/` (Slurm) trainen DF Arena bij met ruis-, galm- en codec-augmentatie (`dfdetect/augment.py`) op echte én nepspraak. Ze meten de AUC vóór en na op de Nederlandse testset (`validation/build_nl_testset.py`, `validation/nl_eval.py`), onder vijf condities. Piper-sprekers en zinnen uit de testset zitten niet in de trainingsdata.

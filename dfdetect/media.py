@@ -57,6 +57,8 @@ def image_metadata(path: str) -> dict:
 
 
 def _ffmpeg() -> str:
+    if os.environ.get("DFDETECT_FFMPEG"):  # e.g. system ffmpeg with AMR/GSM support on Colab
+        return os.environ["DFDETECT_FFMPEG"]
     try:
         import imageio_ffmpeg
 
