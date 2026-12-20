@@ -11,7 +11,26 @@ speakers (mls, pim, nathalie, rdh, any quality) and test sentences are excluded 
 """
 import argparse, csv, json, os, random, tarfile, wave
 import numpy as np, soundfile as sf
-from huggingface_hub import hf_hub_download, list_repo_files
+import time as _time
+import huggingface_hub as _hh
+
+
+def _retry(fn):
+    """Unauthenticated Hub calls from shared Colab IPs often get HTTP 429: back off and retry (up to ~15 min)."""
+    def w(*args, **kw):
+        for k in range(8):
+            try:
+                return fn(*args, **kw)
+            except Exception as e:
+                if k == 7 or not any(x in str(e) for x in ("429", "Too Many", "502", "503", "504", "timed out", "Connection")):
+                    raise
+                print(f"Hub busy ({type(e).__name__}); retry {k + 1}/7 in {30 * 2 ** min(k, 4)} s", flush=True)
+                _time.sleep(30 * 2 ** min(k, 4))
+    return w
+
+
+hf_hub_download = _retry(_hh.hf_hub_download)
+list_repo_files = _retry(_hh.list_repo_files)
 import torch.jit as _j; _j.script = getattr(_j, "script", None) or (lambda f: f)  # VITS on new torch
 
 ap = argparse.ArgumentParser(); ap.add_argument("--out", required=True); ap.add_argument("--n-clone", type=int, default=600)
@@ -41,7 +60,7 @@ for sp in (["dev"] if a.small else ["train", "dev"]):
 # --- real + fake: MLAAD-tiny (en/de), optional breadth ---
 # one snapshot download (few API calls) with retries; anonymous per-file downloads hit HF rate limits
 import time
-from huggingface_hub import snapshot_download
+snapshot_download = _retry(_hh.snapshot_download)
 mroot = None
 mall = [f for f in list_repo_files("mueller91/MLAAD-tiny", repo_type="dataset") if f.endswith(".wav")]  # 1 API call
 by_sys = {}
@@ -67,8 +86,10 @@ else:
     print("WARNING: MLAAD-tiny skipped (download failed); training continues with Dutch data only", flush=True)
 # --- fake: Piper (2 voices held out for validation) ---
 from piper import PiperVoice
-voices = [f[:-5] for f in list_repo_files("rhasspy/piper-voices") if f.startswith("nl/") and f.endswith(".onnx")
-          and os.path.basename(f).split("-")[1] not in TEST_SPEAKERS]
+# fixed list (no API listing call = one less rate-limited request); test speakers are excluded below anyway
+PIPER_NL = ["nl/nl_BE/flemishguy/medium/nl_BE-flemishguy-medium", "nl/nl_NL/alex/medium/nl_NL-alex-medium",
+            "nl/nl_NL/ronnie/medium/nl_NL-ronnie-medium"]
+voices = [v for v in PIPER_NL if os.path.basename(v).split("-")[1] not in TEST_SPEAKERS]
 print("Piper training voices (test voices excluded):", [os.path.basename(v) for v in voices])
 val_voices = set(random.sample(voices, 1)); d = os.path.join(a.out, "piper"); os.makedirs(d, exist_ok=True)
 for v in voices:
