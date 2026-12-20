@@ -136,9 +136,24 @@ def finetune_audio(a):
     print(f"trainable {n_tr:,} / {n_all:,} ({100 * n_tr / n_all:.3f}%)", flush=True)
     rng = np.random.default_rng(a.seed)
     random.seed(a.seed)
-    train = [(load_audio(p), _label(l)) for p, l in pd.read_csv(a.train)[["path", "label"]].values]
+    def load(csv_path):  # skip empty / very short clips (e.g. a failed TTS generation)
+        out, bad = [], 0
+        for p, l in pd.read_csv(csv_path)[["path", "label"]].values:
+            try:
+                w = load_audio(p)
+            except Exception:
+                w = np.zeros(0, np.float32)
+            if len(w) < 8000 or not np.isfinite(w).all() or np.abs(w).max() == 0:
+                bad += 1
+                continue
+            out.append((w, _label(l)))
+        if bad:
+            print(f"{csv_path}: skipped {bad} empty/short/silent clips", flush=True)
+        return out
+
+    train = load(a.train)
     print(f"train: {len(train)} clips ({sum(y for _, y in train)} fake)", flush=True)
-    val = [(load_audio(p), _label(l)) for p, l in pd.read_csv(a.val)[["path", "label"]].values] if a.val else []
+    val = load(a.val) if a.val else []
     vrng = np.random.default_rng(1234)
     val_deg = [(codec(add_noise(add_reverb(w, vrng, rt60=0.3), vrng, snr_db=15), "gsm"), y) for w, y in val]
     opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=a.lr, weight_decay=1e-4)

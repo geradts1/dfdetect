@@ -67,6 +67,8 @@ def codec(x, name):
     """Round-trip through a real codec with ffmpeg: gsm, amr (if available), opus, mp3, aac, mulaw."""
     ff = _ffmpeg()
     x = np.asarray(x, dtype=np.float32)
+    if len(x) == 0:
+        return x
     x = 0.9 * x / (np.abs(x).max() + 1e-9)
     if name == "gsm":
         enc_args, fmt_in, ar = ["-af", "highpass=f=300,lowpass=f=3400", "-ar", "8000", "-c:a", "libgsm", "-f", "gsm"], ["-f", "gsm", "-ar", "8000"], 8000
