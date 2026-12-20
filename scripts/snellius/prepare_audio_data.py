@@ -79,6 +79,12 @@ for attempt in range(4):
         print(f"MLAAD-tiny download attempt {attempt + 1} failed: {type(e).__name__}: {str(e)[:120]}", flush=True)
         time.sleep(60 * (attempt + 1))
 if mroot:
+    msel = [f for f in msel if os.path.exists(os.path.join(mroot, f)) and os.path.getsize(os.path.join(mroot, f)) > 16044]
+    n_real = sum(f.startswith("original") for f in msel)
+    print(f"MLAAD-tiny: {len(msel)} files present ({n_real} real)", flush=True)
+    if n_real < 100:  # fakes without matching non-Dutch reals would teach 'not Dutch = fake'
+        print("WARNING: too few M-AILABS reals downloaded; MLAAD skipped to avoid a language shortcut", flush=True)
+        msel = []
     for f in msel:
         add(os.path.join(mroot, f), 0 if f.startswith("original") else 1,
             "mlaad_" + f.split("/")[2] if f.startswith("fake") else "mailabs", "train")
