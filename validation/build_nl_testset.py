@@ -8,6 +8,7 @@ Layout: DIR/plan.json, DIR/real_raw/test/*.wav, DIR/fake/*.wav  (as nl_eval.py e
 Chatterbox output is stochastic, so regenerated clones differ from the originals; the 'before'
 numbers are therefore always recomputed on the rebuilt set.
 """
+import sys
 import argparse, json, os, shutil, tarfile, wave
 
 ap = argparse.ArgumentParser()
@@ -23,6 +24,7 @@ real_dir = os.path.join(a.out, "real_raw", "test")
 
 if a.chatterbox:
     import torchaudio as ta
+    sys.path.insert(0, HERE); from _perth_fix import ensure_perth; ensure_perth()
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
     m = ChatterboxMultilingualTTS.from_pretrained(device=a.device)
     for i in range(15):

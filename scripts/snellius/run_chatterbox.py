@@ -1,5 +1,6 @@
 """Chatterbox Multilingual voice clones of FLEURS speakers (GPU). Appends to train.csv / val.csv."""
-import argparse, csv, json, os, random, torchaudio as ta
+import argparse, csv, json, os, random, sys, torchaudio as ta
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from _perth_fix import ensure_perth; ensure_perth()
 from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 ap = argparse.ArgumentParser(); ap.add_argument("--out", required=True); ap.add_argument("--n", type=int, default=600); a = ap.parse_args()
 plan = json.load(open(os.path.join(a.out, "clone_plan.json"))); random.seed(1)
