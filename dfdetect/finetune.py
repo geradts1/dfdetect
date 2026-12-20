@@ -160,6 +160,9 @@ def finetune_audio(a):
         net.train()
         return report(ys, ss) if len(set(ys)) == 2 else {}
 
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max(4, (os.cpu_count() or 4)))
     best, hist = 9.0, []
     if val:
         r0, r1 = evaluate(val), evaluate(val_deg)
@@ -168,14 +171,29 @@ def finetune_audio(a):
         net.train()
         random.shuffle(train)
         tot = 0.0
-        for i in range(0, len(train), a.bs):
-            xs, ys = [], []
-            for w, y in train[i:i + a.bs]:
-                w = crop(w)
-                if rng.random() < a.p_aug:
-                    w = crop(random_chain(w, rng)[0])
-                xs.append(w.astype(np.float32))
-                ys.append(0 if y == 1 else 1)
+        t0 = time.time()
+        nb = (len(train) + a.bs - 1) // a.bs
+
+        def prep(item, seed):
+            w, y = item
+            r = np.random.default_rng(seed)
+            w = crop(w)
+            if r.random() < a.p_aug:
+                w = crop(random_chain(w, r)[0])
+            return w.astype(np.float32), (0 if y == 1 else 1)
+
+        def batch(i):  # augmentation runs ffmpeg subprocesses -> threads overlap them with the GPU step
+            seeds = rng.integers(0, 2**31, size=len(train[i:i + a.bs]))
+            return list(pool.map(prep, train[i:i + a.bs], seeds))
+
+        nxt = pool.submit(batch, 0)
+        for bi, i in enumerate(range(0, len(train), a.bs)):
+            items = nxt.result()
+            if i + a.bs < len(train):
+                nxt = pool.submit(batch, i + a.bs)
+            xs, ys = [x for x, _ in items], [y for _, y in items]
+            if bi % 50 == 0:
+                print(f"  epoch {ep} batch {bi}/{nb} ({time.time() - t0:.0f} s)", flush=True)
             out = net(torch.from_numpy(np.stack(xs)).to(det.device)).reshape(-1, 2)
             loss = ce(out, torch.tensor(ys, device=det.device))
             opt.zero_grad()
