@@ -99,7 +99,7 @@ Fusie B-Free + CaDet gekalibreerd zonder de geteste generator, en met 20% van de
 **Belangrijkste waarschuwing van de hele validatie:** op schone opnames is de audiodetector uitstekend, maar met een eenvoudige "wasstraat" (ruis, galm, telefoon) is hij te misleiden. Bovendien krijgen *echte* opnames onder die condities een "nep"-score. Daarom (vanaf 0.3.1):
 - meet de tool per opname de **bandbreedte** (energie 4,2–7,5 kHz) en een **SNR-schatting**, en zet bij telefoonband of SNR < 28 dB een expliciete waarschuwing in het rapport. Getest op een niet voor de drempels gebruikte helft: 100% van de gedegradeerde opnames gemarkeerd, 9% van de originele (de ruizige);
 - moet een LR onder zulke condities uit een kalibratie komen met opnames onder **dezelfde** condities;
-- staat op de roadmap: DF Arena bijtrainen met ruis-, galm- en codec-augmentatie (RawBoost/codec-simulatie) op een GPU, en een tweede, robuuster audiomodel.
+- is DF Arena bijgetraind met ruis-, galm- en codec-augmentatie: zie [het resultaat](#resultaat-eerste-run-colab-a100-20-12-2026). Op de roadmap staat nog een tweede, robuuster audiomodel.
 
 ### Hartslag (rPPG)
 - Algoritmetest met een **geïnjecteerde pols** van bekende frequentie in echte gezichtsvideo (gezicht ≥150 px): bij 2 grijswaarden amplitude **5/5 binnen 1,5 bpm**, bij 1 grijswaarde maar 1/10. Een echte pols is ongeveer 0,5–1 grijswaarde. **Op sterk gecomprimeerd YouTube-materiaal is rPPG dus niet bruikbaar**; wel op redelijke kwaliteit (eigen camera, lage compressie, gezicht ≥100 px, ≥10 s).
@@ -214,3 +214,26 @@ Validatiedata: AIGVDBench (CC-BY-4.0), Rapidata text-2-video (Apache-2.0) en ENF
 ## Robuuste audio-fine-tune op Colab of Snellius
 
 `notebooks/dfdetect_robust_audio_colab.ipynb` (Colab, A100/L4) en `scripts/snellius/` (Slurm) trainen DF Arena bij met ruis-, galm- en codec-augmentatie (`dfdetect/augment.py`) op echte én nepspraak. Ze meten de AUC vóór en na op de Nederlandse testset (`validation/build_nl_testset.py`, `validation/nl_eval.py`), onder vijf condities. Piper-sprekers en zinnen uit de testset zitten niet in de trainingsdata.
+
+### Resultaat eerste run (Colab A100, 20-12-2026)
+
+Training: alleen Nederlands, 2.761 echte FLEURS-opnames (train/dev) tegen 1.140 nepclips (540 Chatterbox-klonen van andere FLEURS-sprekers, 360 MMS, 240 Piper met drie stemmen die níet in de test zitten). MLAAD is weggelaten, omdat de echte M-AILABS-opnames door rate limits niet waren gedownload: alleen anderstalige nep zou "niet-Nederlands = nep" kunnen leren. Verder: 6 epochs, lr 1e-5, conformer-backend + LayerNorms (28% van de parameters), augmentatie bij 80% van de clips. Bewaard is het checkpoint met de laagste gemiddelde EER op een aparte validatieset (schoon en ruis + galm + GSM). Die EER bij ruis + galm + GSM daalde van 0,446 naar 0,149 (AUC 0,59 → 0,92).
+
+Testset: dezelfde 40 echte en 50 nepopnames als hierboven, opnieuw opgebouwd (de Chatterbox-klonen opnieuw gegenereerd). "Echt als nep" en "nep herkend" gelden bij de vaste drempel score > 0.
+
+| Conditie | AUC vóór | AUC na | EER vóór | EER na | Echt als nep vóór | na | Nep herkend vóór | na |
+|---|---|---|---|---|---|---|---|---|
+| Origineel | 1,000 | 1,000 | 0,000 | 0,000 | 0% | 0% | 100% | 100% |
+| GSM | 0,998 | 1,000 | 0,013 | 0,000 | 35% | 0% | 100% | 96% |
+| Opus | 0,995 | 1,000 | 0,045 | 0,000 | 25% | 0% | 100% | 100% |
+| Ruis + galm | 0,845 | 0,899 | 0,235 | 0,140 | 35% | 3% | 84% | 64% |
+| Ruis + galm + GSM | 0,732 | 0,871 | 0,265 | 0,210 | **100%** | **0%** | 100% | 54% |
+
+AUC per nepsysteem bij ruis + galm + GSM (vóór → na; 5 clips per Piper-stem, 15 Chatterbox, 15 MMS): Chatterbox 0,47 → 0,76, MMS 0,84 → 1,00, Piper mls 0,77 → 1,00, nathalie 0,87 → 0,97, pim 0,97 → 1,00, maar **rdh 0,79 → 0,44**.
+
+Wat dit zegt:
+- Bij telefoon- en internetcodecs is het probleem opgelost: geen echte opnames meer als nep, en de scheiding blijft perfect.
+- Bij ruis en galm scheidt het model beter, en de vaste drempel is nu voorzichtig: bijna geen echte opnames meer als nep, maar 36–46% van de nep wordt dan gemist. Gebruik daarom een LR uit een kalibratie onder dezelfde condities (`calibrate`), niet de ruwe drempel.
+- Niet elke generator verbetert: Piper-rdh werd slechter. De testset is klein (40/50), dus de verschillen per systeem zijn onzeker.
+- Nog te doen: MLAAD mét zijn echte opnames, echte ruis en kamerakoestiek (MUSAN, RIR's), meer en andere stemkloners (o.a. F5/XTTS-achtig), en een grotere, onafhankelijke Nederlandse testset.
+
