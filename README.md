@@ -235,5 +235,21 @@ Wat dit zegt:
 - Bij telefoon- en internetcodecs is het probleem opgelost: geen echte opnames meer als nep, en de scheiding blijft perfect.
 - Bij ruis en galm scheidt het model beter, en de vaste drempel is nu voorzichtig: bijna geen echte opnames meer als nep, maar 36–46% van de nep wordt dan gemist. Gebruik daarom een LR uit een kalibratie onder dezelfde condities (`calibrate`), niet de ruwe drempel.
 - Niet elke generator verbetert: Piper-rdh werd slechter. De testset is klein (40/50), dus de verschillen per systeem zijn onzeker.
+### Herhaling (Colab L4, 21-12-2026)
+
+Een tweede, onafhankelijke run, met dezelfde code en nieuwe Chatterbox-klonen. Training: 2.761 echte opnames tegen 960 nepclips (360 Chatterbox, 360 MMS, 240 Piper), 5 epochs met batch 16. MLAAD is weer automatisch overgeslagen, omdat de echte opnames door rate limits ontbraken. Op de validatieset daalde de EER bij ruis + galm + GSM van 0,411 naar 0,159 (AUC 0,61 → 0,93). De gewichten staan in Google Drive.
+
+| Conditie | AUC vóór → na | EER vóór → na | Echt als nep vóór → na | Nep herkend vóór → na | (run 1: AUC na) |
+|---|---|---|---|---|---|
+| Origineel | 1,000 → 1,000 | 0,000 → 0,000 | 0% → 0% | 98% → 98% | 1,000 |
+| GSM | 0,998 → 1,000 | 0,045 → 0,000 | 35% → 0% | 100% → 94% | 1,000 |
+| Opus | 0,988 → 1,000 | 0,045 → 0,000 | 30% → 0% | 100% → 98% | 1,000 |
+| Ruis + galm | 0,799 → 0,853 | 0,208 → 0,223 | 42% → 0% | 80% → 56% | 0,899 |
+| Ruis + galm + GSM | 0,604 → 0,879 | 0,455 → 0,200 | 100% → 0% | 100% → 30% | 0,871 |
+
+AUC per nepsysteem bij ruis + galm + GSM (vóór → na): Chatterbox 0,29 → 0,75, MMS 0,82 → 0,98, Piper mls 0,78 → 0,99, nathalie 0,53 → 0,95, pim 0,81 → 1,00, rdh 0,58 → 0,67.
+
+Beide runs laten hetzelfde zien. Bij codecs is het probleem opgelost. Bij ruis + galm + GSM stijgt de AUC naar ongeveer 0,87–0,88, en er worden geen echte opnames meer als nep aangewezen. Maar bij de vaste drempel wordt dan het grootste deel van de nep gemist. Een gekalibreerde LR onder dezelfde condities is daarom nodig. Stemklonen (Chatterbox) en Piper-rdh blijven het moeilijkst.
+
 - Nog te doen: MLAAD mét zijn echte opnames, echte ruis en kamerakoestiek (MUSAN, RIR's), meer en andere stemkloners (o.a. F5/XTTS-achtig), en een grotere, onafhankelijke Nederlandse testset.
 
