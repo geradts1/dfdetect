@@ -63,6 +63,32 @@ def add_reverb(x, rng, rt60=None, rirs=None):
     return np.convolve(x, h)[: len(x)]
 
 
+_WARNED = set()
+
+
+def _warn_once(name):
+    if name not in _WARNED:
+        _WARNED.add(name)
+        import sys
+        print(f"WARNING: codec '{name}' not available (ffmpeg {_ffmpeg()}); this degradation is skipped", file=sys.stderr, flush=True)
+
+
+def _gsm_sox(x):
+    """GSM 06.10 round trip with SoX (same 300-3400 Hz band limit and 8 kHz as the ffmpeg path)."""
+    import shutil
+    sox = shutil.which("sox")
+    if not sox:
+        return None
+    enc = subprocess.run([sox, "-q", "-t", "f32", "-r", str(SR), "-c", "1", "-", "-t", "gsm", "-r", "8000", "-c", "1", "-",
+                          "highpass", "300", "lowpass", "3400"], input=np.asarray(x, np.float32).tobytes(), capture_output=True)
+    if enc.returncode or not enc.stdout:
+        return None
+    dec = subprocess.run([sox, "-q", "-t", "gsm", "-r", "8000", "-c", "1", "-", "-t", "f32", "-r", str(SR), "-"],
+                         input=enc.stdout, capture_output=True)
+    y = np.frombuffer(dec.stdout, np.float32)
+    return y.copy() if len(y) else None
+
+
 def codec(x, name):
     """Round-trip through a real codec with ffmpeg: gsm, amr (if available), opus, mp3, aac, mulaw."""
     ff = _ffmpeg()
@@ -87,7 +113,12 @@ def codec(x, name):
     enc = subprocess.run([ff, "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", *enc_args, "-"],
                          input=x.tobytes(), capture_output=True)
     if enc.returncode or not enc.stdout:
-        return x  # codec not available in this ffmpeg build: skip silently
+        if name == "gsm":  # e.g. HPC ffmpeg builds without libgsm: SoX has GSM 06.10 built in
+            y = _gsm_sox(x)
+            if y is not None:
+                return y
+        _warn_once(name)
+        return x  # codec not available: skip (warned once)
     dec = subprocess.run([ff, "-v", "error", *fmt_in, "-i", "-", "-ar", str(SR), "-ac", "1", "-f", "f32le", "-"],
                          input=enc.stdout, capture_output=True).stdout
     y = np.frombuffer(dec, np.float32)

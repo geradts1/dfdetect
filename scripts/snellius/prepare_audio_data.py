@@ -35,6 +35,7 @@ import torch.jit as _j; _j.script = getattr(_j, "script", None) or (lambda f: f)
 
 ap = argparse.ArgumentParser(); ap.add_argument("--out", required=True); ap.add_argument("--n-clone", type=int, default=600)
 ap.add_argument("--small", action="store_true", help="smoke test: dev split only, few files")
+ap.add_argument("--no-mlaad", action="store_true", help="Dutch data only (as in the Colab runs of 20/21-12-2026)")
 a = ap.parse_args()
 # the 19-12-2026 Dutch TEST set must stay unseen: exclude its Piper voices and its sentences
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -57,39 +58,42 @@ for sp in (["dev"] if a.small else ["train", "dev"]):
             add(p, 0, "fleurs_nl", "val" if random.random() < 0.1 else "train"); refs.append(p)
             if r[2] not in TEST_TEXTS: texts.append(r[2])
     if a.small: refs = refs[:20]
-# --- real + fake: MLAAD-tiny (en/de), optional breadth ---
-# one snapshot download (few API calls) with retries; anonymous per-file downloads hit HF rate limits
-import time
-snapshot_download = _retry(_hh.snapshot_download)
-mroot = None
-mall = [f for f in list_repo_files("mueller91/MLAAD-tiny", repo_type="dataset") if f.endswith(".wav")]  # 1 API call
-by_sys = {}
-for f in mall:
-    by_sys.setdefault("/".join(f.split("/")[:3]) if f.startswith("fake") else "original", []).append(f)
-rs = random.Random(3)
-msel = [g for k, v in sorted(by_sys.items()) for g in rs.sample(v, min(len(v), 600 if k == "original" else 20))]
-if a.small:
-    msel = msel[:12]
-print(f"MLAAD-tiny: {len(msel)} of {len(mall)} files sampled ({len(by_sys) - 1} systems)", flush=True)
-for attempt in range(4):
-    try:
-        mroot = snapshot_download("mueller91/MLAAD-tiny", repo_type="dataset", allow_patterns=msel, max_workers=4)
-        break
-    except Exception as e:  # 429 rate limit or network: back off, then continue without MLAAD
-        print(f"MLAAD-tiny download attempt {attempt + 1} failed: {type(e).__name__}: {str(e)[:120]}", flush=True)
-        time.sleep(60 * (attempt + 1))
-if mroot:
-    msel = [f for f in msel if os.path.exists(os.path.join(mroot, f)) and os.path.getsize(os.path.join(mroot, f)) > 16044]
-    n_real = sum(f.startswith("original") for f in msel)
-    print(f"MLAAD-tiny: {len(msel)} files present ({n_real} real)", flush=True)
-    if n_real < 100:  # fakes without matching non-Dutch reals would teach 'not Dutch = fake'
-        print("WARNING: too few M-AILABS reals downloaded; MLAAD skipped to avoid a language shortcut", flush=True)
-        msel = []
-    for f in msel:
-        add(os.path.join(mroot, f), 0 if f.startswith("original") else 1,
-            "mlaad_" + f.split("/")[2] if f.startswith("fake") else "mailabs", "train")
+if not a.no_mlaad:
+    # --- real + fake: MLAAD-tiny (en/de), optional breadth ---
+    # one snapshot download (few API calls) with retries; anonymous per-file downloads hit HF rate limits
+    import time
+    snapshot_download = _retry(_hh.snapshot_download)
+    mroot = None
+    mall = [f for f in list_repo_files("mueller91/MLAAD-tiny", repo_type="dataset") if f.endswith(".wav")]  # 1 API call
+    by_sys = {}
+    for f in mall:
+        by_sys.setdefault("/".join(f.split("/")[:3]) if f.startswith("fake") else "original", []).append(f)
+    rs = random.Random(3)
+    msel = [g for k, v in sorted(by_sys.items()) for g in rs.sample(v, min(len(v), 600 if k == "original" else 20))]
+    if a.small:
+        msel = msel[:12]
+    print(f"MLAAD-tiny: {len(msel)} of {len(mall)} files sampled ({len(by_sys) - 1} systems)", flush=True)
+    for attempt in range(4):
+        try:
+            mroot = snapshot_download("mueller91/MLAAD-tiny", repo_type="dataset", allow_patterns=msel, max_workers=4)
+            break
+        except Exception as e:  # 429 rate limit or network: back off, then continue without MLAAD
+            print(f"MLAAD-tiny download attempt {attempt + 1} failed: {type(e).__name__}: {str(e)[:120]}", flush=True)
+            time.sleep(60 * (attempt + 1))
+    if mroot:
+        msel = [f for f in msel if os.path.exists(os.path.join(mroot, f)) and os.path.getsize(os.path.join(mroot, f)) > 16044]
+        n_real = sum(f.startswith("original") for f in msel)
+        print(f"MLAAD-tiny: {len(msel)} files present ({n_real} real)", flush=True)
+        if n_real < 100:  # fakes without matching non-Dutch reals would teach 'not Dutch = fake'
+            print("WARNING: too few M-AILABS reals downloaded; MLAAD skipped to avoid a language shortcut", flush=True)
+            msel = []
+        for f in msel:
+            add(os.path.join(mroot, f), 0 if f.startswith("original") else 1,
+                "mlaad_" + f.split("/")[2] if f.startswith("fake") else "mailabs", "train")
+    else:
+        print("WARNING: MLAAD-tiny skipped (download failed); training continues with Dutch data only", flush=True)
 else:
-    print("WARNING: MLAAD-tiny skipped (download failed); training continues with Dutch data only", flush=True)
+    print("MLAAD-tiny not used (--no-mlaad)", flush=True)
 # --- fake: Piper (2 voices held out for validation) ---
 from piper import PiperVoice
 # fixed list (no API listing call = one less rate-limited request); test speakers are excluded below anyway
