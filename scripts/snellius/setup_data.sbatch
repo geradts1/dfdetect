@@ -13,7 +13,7 @@ export HF_HOME=$WORK/hf_cache PIP_CACHE_DIR=$WORK/pip_cache OMP_NUM_THREADS=16
 [ -d dfdetect ] && (cd dfdetect && git pull -q) || git clone -q https://github.com/geradts1/dfdetect.git
 if [ ! -x venv/bin/python ]; then python -m venv venv; fi
 venv/bin/pip -q install -U pip
-venv/bin/pip -q install -e dfdetect piper-tts imageio-ffmpeg scikit-learn
+venv/bin/pip -q install -e dfdetect piper-tts "imageio-ffmpeg==0.6.0" scikit-learn  # 0.6.0 bundles ffmpeg 7.0.2 with libspeex, libopus, AMR
 if [ ! -x cbenv/bin/python ]; then python -m venv cbenv; fi
 cbenv/bin/pip -q install -U pip
 cbenv/bin/pip -q install chatterbox-tts imageio-ffmpeg "setuptools<81" pyyaml
