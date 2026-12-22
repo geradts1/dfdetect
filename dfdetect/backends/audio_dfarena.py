@@ -11,6 +11,7 @@ timeline, so a short spliced segment in a long call is not missed.
 """
 from __future__ import annotations
 
+import json
 import os
 
 import numpy as np
@@ -28,6 +29,21 @@ def _pad(x: np.ndarray) -> np.ndarray:
     return np.tile(x, WIN // max(len(x), 1) + 1)[:WIN]
 
 
+def load_delta(folder: str) -> dict:
+    """Fine-tuned weights stored as a float16 difference set (only changed tensors), split into
+    parts (manifest.json + delta.part000 ...). Checks the SHA-256 in the manifest; returns float32 tensors."""
+    import hashlib
+    import io
+
+    man = json.load(open(os.path.join(folder, "manifest.json")))
+    blob = b"".join(open(os.path.join(folder, f"delta.part{i:03d}"), "rb").read() for i in range(man["n_parts"]))
+    got = hashlib.sha256(blob).hexdigest()
+    if got != man["delta_sha256"]:
+        raise ValueError(f"delta checksum mismatch in {folder}: {got} != {man['delta_sha256']}")
+    d = torch.load(io.BytesIO(blob), map_location="cpu")
+    return {k: (v.float() if v.is_floating_point() else v) for k, v in d.items()}
+
+
 class DFArenaDetector(Detector):
     name = "df_arena_500m"
     modality = "audio"
@@ -37,6 +53,9 @@ class DFArenaDetector(Detector):
     def __init__(self, device=None, repo_id="SpeechAntiSpoofingBenchmarks/DF_Arena_500M_V_1", hop_s: float = 2.0, batch: int = 8, weights: str | None = None):
         super().__init__(device)
         self.repo_id, self.hop, self.batch, self.override = repo_id, int(hop_s * SR), batch, weights
+
+    def _is_delta(self):
+        return bool(self.override) and os.path.isdir(self.override)
 
     def load(self):
         import importlib.util
@@ -49,13 +68,19 @@ class DFArenaDetector(Detector):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         DFArenaNet = mod.DFArenaNet
-        self.weights_path = self.override or os.path.join(path, "pytorch_model.bin")
+        base_path = os.path.join(path, "pytorch_model.bin")
+        self.weights_path = self.override or base_path
         if self.override:
             self.name = "df_arena_500m_ft"
-        self.weights_sha256 = file_sha256(self.weights_path)
         net = DFArenaNet("facebook/wav2vec2-xls-r-300m", 1024)
-        sd = torch.load(self.weights_path, map_location="cpu")
-        net.load_state_dict(sd.get("state_dict", sd), strict=True)
+        sd = torch.load(base_path if self._is_delta() else self.weights_path, map_location="cpu")
+        sd = sd.get("state_dict", sd)
+        if self._is_delta():
+            sd.update(load_delta(self.override))
+            self.weights_sha256 = json.load(open(os.path.join(self.override, "manifest.json")))["delta_sha256"]
+        else:
+            self.weights_sha256 = file_sha256(self.weights_path)
+        net.load_state_dict(sd, strict=True)
         self.net = net.to(self.device).eval()
 
     @torch.no_grad()

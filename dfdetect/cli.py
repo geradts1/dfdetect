@@ -74,7 +74,9 @@ def cmd_score(a):
         try:
             rep = an.analyze(r["path"])
             rows.append({"path": r["path"], "label": _label(r["label"]), "group": r.get("group", ""),
-                         "media_type": rep["media_type"], "sha256": rep["sha256"], **rep["features"]})
+                         "media_type": rep["media_type"], "sha256": rep["sha256"],
+                         "condition": (rep.get("condition") or {}).get("audio" if rep["media_type"] == "audio" else "video.audio", ""),
+                         **rep["features"]})
         except Exception as e:  # keep going, log failures explicitly
             rows.append({"path": r["path"], "label": _label(r["label"]), "error": repr(e)})
         if (i + 1) % 25 == 0:
@@ -132,6 +134,15 @@ def cmd_calibrate(a):
             f = Fuser(feats).fit(d[feats].values, d["label"].values, meta={"source": a.scores, "media_type": mt})
             cs.fusers[CalibrationSet.key(feats)] = f
             print(f"[{mt}] {feats} -> n={len(d)}")
+            if getattr(a, "by_condition", False) and "condition" in d:
+                for cond, dc in d.groupby(d["condition"].fillna("unknown")):
+                    if dc["label"].nunique() < 2 or dc["label"].value_counts().min() < a.min_n // 2:
+                        print(f"  [{mt}@{cond}] too few items per class ({dc['label'].value_counts().to_dict()}), skipped")
+                        continue
+                    fc = Fuser(feats).fit(dc[feats].values, dc["label"].values,
+                                          meta={"source": a.scores, "media_type": mt, "condition": cond})
+                    cs.fusers[CalibrationSet.key(feats) + "@" + cond] = fc
+                    print(f"  [{mt}@{cond}] n={len(dc)}")
     cs.save(a.out)
     print("saved", a.out)
 
@@ -154,9 +165,20 @@ def cmd_evaluate(a):
                 if not f.features[0].startswith(mt):
                     continue
                 d = sub.dropna(subset=f.features)
+                if "condition" in f.meta and "condition" in d:
+                    d = d[d["condition"] == f.meta["condition"]]
                 if d["label"].nunique() == 2:
                     ln = f.ln_lr(d[f.features].values)
                     out[f"FUSED[{k}]"] = report(d["label"], ln, ln)
+            # as used in casework: per item the fuser the Analyzer would pick (condition-specific if available)
+            ys, lns = [], []
+            for _, r in sub.iterrows():
+                feats = {c: r[c] for c in sub.columns if c.startswith(mt + ".") and pd.notna(r[c])}
+                f = cs.get(feats, condition=r.get("condition") if "condition" in sub else None)
+                if f is not None:
+                    ys.append(r["label"]); lns.append(float(f.ln_lr(np.array([[feats[c] for c in f.features]]))[0]))
+            if len(set(ys)) == 2:
+                out[f"ROUTED[{mt}]"] = report(np.array(ys), np.array(lns), np.array(lns))
     print(pd.DataFrame(out).T.round(4).to_string())
     if a.out:
         pd.DataFrame(out).T.to_csv(a.out)
@@ -166,7 +188,7 @@ def main(argv=None):
     p = argparse.ArgumentParser("dfdetect")
     p.add_argument("--device", default=None)
     p.add_argument("--face-model", default="yermandy/GenD_CLIP_L_14", help="HF id or local fine-tuned folder")
-    p.add_argument("--audio-weights", default=None, help="fine-tuned DF Arena state_dict")
+    p.add_argument("--audio-weights", default=None, help="fine-tuned DF Arena: state_dict file, or a delta folder (manifest.json + delta.part*)")
     p.add_argument("--no-temporal", action="store_true", help="skip CaDet / ReStraV on video")
     p.add_argument("--no-rppg", action="store_true", help="skip heart-rate (rPPG) analysis on video")
     p.add_argument("--no-enf", action="store_true", help="skip ENF analysis on audio")
@@ -182,7 +204,8 @@ def main(argv=None):
     s = sp.add_parser("enf"); s.add_argument("file"); s.add_argument("--reference"); s.add_argument("--out")
     s.add_argument("--reference-start", help="ISO time of the first reference sample, e.g. 2026-03-01T00:00:00+01:00")
     s.add_argument("--sr", type=int, default=16000); s.set_defaults(fn=cmd_enf)
-    s = sp.add_parser("calibrate"); s.add_argument("scores"); s.add_argument("--out", required=True); s.add_argument("--min-n", type=int, default=20); s.set_defaults(fn=cmd_calibrate)
+    s = sp.add_parser("calibrate"); s.add_argument("scores"); s.add_argument("--out", required=True); s.add_argument("--min-n", type=int, default=20)
+    s.add_argument("--by-condition", action="store_true", help="also fit per acoustic condition (clean/telephone/noisy)"); s.set_defaults(fn=cmd_calibrate)
     s = sp.add_parser("evaluate"); s.add_argument("scores"); s.add_argument("--calibration"); s.add_argument("--out"); s.set_defaults(fn=cmd_evaluate)
     a = p.parse_args(argv)
     a.fn(a)

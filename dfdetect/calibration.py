@@ -75,14 +75,24 @@ class CalibrationSet:
     def key(features) -> str:
         return "+".join(sorted(features))
 
-    def get(self, available: dict[str, float]):
+    def get(self, available: dict[str, float], condition: str | None = None):
+        """Largest stored feature subset that is fully available. If fusers were fitted per acoustic
+        condition (calibrate --by-condition), a fuser for the same condition is preferred; otherwise the
+        condition-agnostic fuser is used."""
         feats = sorted(k for k, v in available.items() if v is not None and np.isfinite(v))
-        # best = largest stored subset fully available
-        best = None
-        for k, f in self.fusers.items():
-            if set(f.features) <= set(feats) and (best is None or len(f.features) > len(best.features)):
-                best = f
-        return best
+
+        def best_of(pool):
+            best = None
+            for f in pool:
+                if set(f.features) <= set(feats) and (best is None or len(f.features) > len(best.features)):
+                    best = f
+            return best
+
+        if condition:
+            f = best_of([f for f in self.fusers.values() if f.meta.get("condition") == condition])
+            if f is not None:
+                return f
+        return best_of([f for f in self.fusers.values() if "condition" not in f.meta])
 
     def save(self, path):
         with open(path, "w") as fh:

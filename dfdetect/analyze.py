@@ -62,6 +62,15 @@ def audio_conditions(wav, sr=16000) -> dict:
             "telephone_band": hf < 10 ** -4.5, "noisy": snr < 28}
 
 
+def condition_group(cond: dict) -> str:
+    """Coarse acoustic condition used to pick a condition-specific calibration:
+    'clean', 'telephone' (narrow band), 'noisy' (SNR < 28 dB) or 'telephone+noisy'."""
+    if not cond:
+        return "unknown"
+    t, n = bool(cond.get("telephone_band")), bool(cond.get("noisy"))
+    return "telephone+noisy" if t and n else "telephone" if t else "noisy" if n else "clean"
+
+
 def _sig(x):
     return float(1 / (1 + np.exp(-x)))
 
@@ -163,6 +172,7 @@ class Analyzer:
             rep["warnings"].append(f"{prefix}: korte opname (<3 s); score is onzeker.")
         cond = audio_conditions(wav)
         rep["detail"][f"{prefix}_conditions"] = cond
+        rep.setdefault("condition", {})[prefix] = condition_group(cond)
         if cond.get("telephone_band") or cond.get("noisy"):
             rep["warnings"].append(
                 f"{prefix}: opnamecondities buiten het gevalideerde domein "
@@ -272,20 +282,27 @@ class Analyzer:
         rep["indicative_prob_fake_uncalibrated"] = {k: _sig(v) for k, v in feats.items()
                                                     if any(f".{fam}" in k for fam in LOGIT_FAMILIES) and "cadet" not in k}
         rep["models"] = [d.provenance() for d in self._d.values() if hasattr(d, "provenance")]
-        rep["evaluation"] = self._evaluate(feats, mt)
+        rep["evaluation"] = self._evaluate(feats, mt, rep.get("condition", {}))
         return rep
 
-    def _evaluate(self, feats, mt):
+    def _evaluate(self, feats, mt, condition=None):
         if not self.calib:
             return {"status": "ONGEKALIBREERD",
                     "note": "Geen LR gerapporteerd. Ruwe scores zijn geen bewijswaarde; kalibreer op een casus-relevante referentieset (dfdetect calibrate)."}
-        f = self.calib.get({k: v for k, v in feats.items() if k.startswith(mt)})
+        group = (condition or {}).get("audio" if mt == "audio" else "video.audio")
+        f = self.calib.get({k: v for k, v in feats.items() if k.startswith(mt)}, condition=group)
         if f is None:
             return {"status": "GEEN PASSENDE KALIBRATIE", "available": sorted(feats)}
+        note = None
+        if group and group not in ("clean", "unknown") and f.meta.get("condition") != group:
+            note = (f"Opnameconditie '{group}', maar de gebruikte kalibratie is niet op die conditie gefit "
+                    f"({f.meta.get('condition', 'alle condities samen')}). De LR kan dan verkeerd zijn; "
+                    "kalibreer met `dfdetect calibrate --by-condition` op opnames onder dezelfde conditie.")
         x = np.array([[feats[k] for k in f.features]])
         ln = float(f.ln_lr(x)[0])
         l10 = ln / np.log(10)
         return {"status": "GEKALIBREERD", "calibration_file": self.calib_path, "features_used": f.features,
+                "condition": group, "calibration_condition": f.meta.get("condition", "all"), "condition_note": note,
                 "calibration_meta": f.meta, "log10_LR": round(l10, 3), "LR": float(10 ** l10),
                 "LR_cap_log10": f.cap, "verbal": verbal_scale(l10),
                 "hypotheses": {"Hp": "het materiaal is (deels) door AI gegenereerd of gemanipuleerd",
